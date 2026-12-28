@@ -234,6 +234,9 @@ bool verify(const context &c, const mys_amg_index *ap, const int32_t *ai,
         if (!std::isfinite(r) || !std::isfinite(denom) || !std::isfinite(row)) invalid = 1;
         norm_a = std::max(norm_a, row);
         norm_r = std::max(norm_r, r);
+        // A row whose terms are all rounding is judged against the largest
+        // displacement instead (Arioli, Demmel and Duff).
+        if (denom < 1e3L * c.n * std::numeric_limits<double>::epsilon() * row * norm_x) denom += row * norm_x;
         if (denom > 0) comp = std::max(comp, r/denom);
         else if (r != 0) invalid = 1;
     }
@@ -343,14 +346,17 @@ extern "C" int32_t mys_amg_solve(void *handle, const mys_amg_index *ap,
             restart = false;
             // Check actual residual before accepting. Restart if recurrence
             // drifted; use the same scratch z for independently checked x.
-            if (rel <= c.tol || step+1 == c.maxiter) {
+            // Rounding can keep the actual residual above tol on a thin shell, so
+            // verify decides once the recurrence has converged.
+            const bool converged = rel <= c.tol;
+            if (converged || step+1 == c.maxiter) {
                 multiply(*c.a,x,w);
 #pragma omp parallel for if(n > 4096)
                 for (int32_t i = 0; i < n; ++i) r[i] = (rhs[i]*c.scale[i])/rhs_scale-w[i];
                 rel = std::sqrt(dot(n,r,r))/bnorm;
                 info->scaled_residual = rel;
                 if (!std::isfinite(rel)) return finish(MYS_AMG_BREAKDOWN);
-                if (rel <= c.tol) {
+                if (converged) {
                     if (verify(c,ap,ai,ax,rhs,x,rhs_scale,z,*info)) {
                         for (int32_t i = 0; i < n; ++i) rhs[i] = z[i];
                         return finish(MYS_AMG_OK);

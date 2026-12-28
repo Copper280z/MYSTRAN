@@ -235,10 +235,11 @@ PARAM,AMGRIGID,Y
 
 Only SOLLIB is necessary; the other lines show their defaults.
 
-- `AMGTOL`: relative 2-norm residual limit in the diagonally equilibrated
-  system (strictly between 0 and 1). An independent original-system check
-  additionally requires normwise backward error <= 1e-10 and componentwise
-  backward error <= 1e-8.
+- `AMGTOL`: relative 2-norm limit for the PCG recurrence residual in the
+  diagonally equilibrated system (strictly between 0 and 1). An independent
+  original-system check then decides: it requires normwise backward error
+  <= 1e-10 and componentwise backward error <= 1e-8. Rounding can keep the
+  actual residual of a thin shell above AMGTOL.
 - `AMGITER`: positive maximum PCG iterations per RHS.
 - `AMGSMTH`: `AUTO` (default) selects `SGS` if any independent L-set
   rotational DOFs (GRID components 4--6) remain after reduction/AUTOSPC,

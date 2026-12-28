@@ -5,6 +5,7 @@
 #include <amgcl/amg.hpp>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/coarsening/smoothed_aggregation.hpp>
+#include <amgcl/relaxation/chebyshev.hpp>
 #include <amgcl/relaxation/gauss_seidel.hpp>
 #include <amgcl/relaxation/spai0.hpp>
 #include <omp.h>
@@ -78,6 +79,7 @@ struct grid_aggregation : amgcl::coarsening::smoothed_aggregation<Backend> {
 
 using sgs_amg = amgcl::amg<backend, grid_aggregation, amgcl::relaxation::gauss_seidel>;
 using spai_amg = amgcl::amg<backend, grid_aggregation, amgcl::relaxation::spai0>;
+using cheb_amg = amgcl::amg<backend, grid_aggregation, amgcl::relaxation::chebyshev>;
 
 struct thread_scope {
     int old = omp_get_max_threads();
@@ -99,9 +101,11 @@ struct context {
     std::shared_ptr<matrix> a;
     std::unique_ptr<sgs_amg> sgs;
     std::unique_ptr<spai_amg> spai;
+    std::unique_ptr<cheb_amg> cheb;
     mys_amg_info info{};
     void apply(const vector &r, vector &z) const {
-        if (sgs) sgs->apply(r, z);
+        if (cheb) cheb->apply(r, z);
+        else if (sgs) sgs->apply(r, z);
         else spai->apply(r, z);
     }
 };
@@ -240,6 +244,18 @@ void prepare_basis(const context &c, int nmodes, const double *basis,
     }
 }
 
+// Degree 2 with diagonal scaling. The cycle is positive definite, as PCG needs,
+// while the spectral radius is below (higher + lower) times its estimate. Power
+// iteration came out low by a factor of up to 1.16 on test models.
+void set_smoother(decltype(cheb_amg::params::relax) &p) {
+    p.degree = 2;
+    p.scale = true;
+    p.power_iters = 15;
+    p.higher = 1.3f;
+    p.lower = 0.1f;
+}
+template<class Params> void set_smoother(Params &) {}
+
 template<class AMG>
 std::unique_ptr<AMG> make_amg(context &c, int nmodes, const double *basis, const int32_t *grid) {
     typename AMG::params p;
@@ -248,6 +264,7 @@ std::unique_ptr<AMG> make_amg(context &c, int nmodes, const double *basis, const
     // Small coarse solve, so setup does not turn into another large direct solve.
     p.coarse_enough = 256;
     p.max_levels = 12;
+    set_smoother(p.relax);
     // Smooth P with (4/3) / rho(D^-1 A). AMGCL's fixed 2/3 overshoots on structures.
     p.coarsening.estimate_spectral_radius = true;
     p.coarsening.power_iters = 15;
@@ -310,7 +327,7 @@ extern "C" int32_t mys_amg_setup(int32_t n, mys_amg_index nnz,
     *info = {};
     if (n <= 0 || nmodes < 0 || nmodes > 6 || (nmodes && (!basis || !grid)) ||
         threads < 0 || !(tol > 0 && tol < 1) || maxiter <= 0 ||
-        (smoother != MYS_AMG_SGS && smoother != MYS_AMG_SPAI0))
+        (smoother != MYS_AMG_SGS && smoother != MYS_AMG_SPAI0 && smoother != MYS_AMG_CHEB))
         return MYS_AMG_INVALID;
     const auto start = clock_type::now();
     try {
@@ -324,17 +341,19 @@ extern "C" int32_t mys_amg_setup(int32_t n, mys_amg_index nnz,
         thread_scope omp(c->threads);
         if (!make_matrix(*c, nnz, ap, ai, ax)) return MYS_AMG_INVALID;
         try {
-            if (smoother == MYS_AMG_SGS) c->sgs = make_amg<sgs_amg>(*c, nmodes, basis, grid);
+            if (smoother == MYS_AMG_CHEB) c->cheb = make_amg<cheb_amg>(*c, nmodes, basis, grid);
+            else if (smoother == MYS_AMG_SGS) c->sgs = make_amg<sgs_amg>(*c, nmodes, basis, grid);
             else c->spai = make_amg<spai_amg>(*c, nmodes, basis, grid);
         } catch (const std::bad_alloc &) {
             throw;
         } catch (...) {
             if (!nmodes) throw;
-            if (smoother == MYS_AMG_SGS) c->sgs = make_amg<sgs_amg>(*c, 0, nullptr, nullptr);
+            if (smoother == MYS_AMG_CHEB) c->cheb = make_amg<cheb_amg>(*c, 0, nullptr, nullptr);
+            else if (smoother == MYS_AMG_SGS) c->sgs = make_amg<sgs_amg>(*c, 0, nullptr, nullptr);
             else c->spai = make_amg<spai_amg>(*c, 0, nullptr, nullptr);
         }
         c->info.hierarchy_bytes = static_cast<int64_t>(
-            (c->sgs ? c->sgs->bytes() : c->spai->bytes()) + c->scale.size()*sizeof(double));
+            (c->cheb ? c->cheb->bytes() : c->sgs ? c->sgs->bytes() : c->spai->bytes()) + c->scale.size()*sizeof(double));
         c->info.setup_seconds = elapsed(start);
         *info = c->info;
         *handle = c.release();

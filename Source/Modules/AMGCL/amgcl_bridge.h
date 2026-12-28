@@ -27,7 +27,7 @@ enum mys_amg_status {
     MYS_AMG_NONPOSITIVE_CURVATURE = 9
 };
 
-enum mys_amg_smoother { MYS_AMG_SGS = 0, MYS_AMG_SPAI0 = 1 };
+enum mys_amg_smoother { MYS_AMG_SGS = 0, MYS_AMG_SPAI0 = 1, MYS_AMG_CHEB = 3 };  // 2 is AUTO
 
 typedef struct {
     int32_t iterations, modes, smoother, threads;

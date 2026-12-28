@@ -229,7 +229,7 @@ then logs a setup failure and falls back to a direct sparse solver.
 PARAM,SOLLIB,AMGCL
 PARAM,AMGTOL,1.E-10
 PARAM,AMGITER,1000
-PARAM,AMGSMTH,AUTO
+PARAM,AMGSMTH,CHEB
 PARAM,AMGRIGID,Y
 ```
 
@@ -241,7 +241,8 @@ Only SOLLIB is necessary; the other lines show their defaults.
   <= 1e-10 and componentwise backward error <= 1e-8. Rounding can keep the
   actual residual of a thin shell above AMGTOL.
 - `AMGITER`: positive maximum PCG iterations per RHS.
-- `AMGSMTH`: `AUTO` (default) selects `SGS` if any independent L-set
+- `AMGSMTH`: `CHEB` (default) is AMGCL's Chebyshev polynomial of degree 2, with
+  the spectral radius estimated by power iteration. `AUTO` selects `SGS` if any independent L-set
   rotational DOFs (GRID components 4--6) remain after reduction/AUTOSPC,
   if the model contains any higher-order elements (`TETRA10`, `PENTA15`,
   `HEXA20`, `TRIA6`, `QUAD8`), or if either classification is unavailable;

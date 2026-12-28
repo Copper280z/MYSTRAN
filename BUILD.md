@@ -265,7 +265,8 @@ Only SOLLIB is necessary; the other lines show their defaults.
 
 AMGCL uses smoothed aggregation, one V-cycle with one pre- and post-relaxation,
 and a small direct coarse solve (threshold 256; hierarchy capped at 12
-levels). The fully stored symmetric KLL (`SPARSTOR=NONSYM`, default) is
+levels). The hierarchy is built in double precision and applied in single.
+The fully stored symmetric KLL (`SPARSTOR=NONSYM`, default) is
 validated and diagonally equilibrated in an owned CSR matrix; the 32-bit
 column indices and 32/64-bit row pointers follow MYSTRAN_ILP64. It keeps
 the original KLL intact and reuses a single hierarchy over all load

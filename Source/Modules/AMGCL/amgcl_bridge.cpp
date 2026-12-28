@@ -24,6 +24,16 @@ using backend = amgcl::backend::builtin<double, int32_t, mys_amg_index>;
 using matrix = backend::matrix;
 using vector = backend::vector;
 
+// Applies the hierarchy's matrices in single precision, which a preconditioner
+// can afford. They are built in double: a slender shell's coarse levels lose
+// their definiteness in single.
+struct mixed : backend {
+    using matrix = amgcl::backend::crs<float, int32_t, mys_amg_index>;
+    static std::shared_ptr<matrix> copy_matrix(std::shared_ptr<backend::matrix> a, const params &) {
+        return std::make_shared<matrix>(*a);
+    }
+};
+
 // Smoothed aggregation of whole grids. Grids join where the Frobenius norm of
 // their coupling passes eps_strong. The same test on single equations would put
 // a grid's components in separate aggregates, each with all the modes.
@@ -77,9 +87,9 @@ struct grid_aggregation : amgcl::coarsening::smoothed_aggregation<Backend> {
     }
 };
 
-using sgs_amg = amgcl::amg<backend, grid_aggregation, amgcl::relaxation::gauss_seidel>;
-using spai_amg = amgcl::amg<backend, grid_aggregation, amgcl::relaxation::spai0>;
-using cheb_amg = amgcl::amg<backend, grid_aggregation, amgcl::relaxation::chebyshev>;
+using sgs_amg = amgcl::amg<mixed, grid_aggregation, amgcl::relaxation::gauss_seidel>;
+using spai_amg = amgcl::amg<mixed, grid_aggregation, amgcl::relaxation::spai0>;
+using cheb_amg = amgcl::amg<mixed, grid_aggregation, amgcl::relaxation::chebyshev>;
 
 struct thread_scope {
     int old = omp_get_max_threads();

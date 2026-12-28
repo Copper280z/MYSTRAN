@@ -85,6 +85,35 @@ struct grid_aggregation : amgcl::coarsening::smoothed_aggregation<Backend> {
         for (size_t i = 0; i < grid.size(); ++i) grid[i] = i / modes;
         return std::make_tuple(p, transpose(*p));
     }
+
+    // (R A) P, a quarter of the rows at a time. AMGCL's R (A P) holds all of A P,
+    // the largest matrix of the setup.
+    template<class Matrix>
+    std::shared_ptr<Matrix> coarse_operator(const Matrix &a, const Matrix &p, const Matrix &r) const {
+        using amgcl::backend::product;
+        const size_t height = r.nrows / 4 + 1;
+        std::vector<std::shared_ptr<Matrix>> parts;
+        auto c = std::make_shared<Matrix>();
+        c->set_size(r.nrows, p.ncols);
+        c->ptr[0] = 0;
+        for (size_t first = 0; first < r.nrows; first += height) {
+            Matrix rows;  // a view of r
+            rows.own_data = false;
+            rows.nrows = std::min(height, r.nrows - first);
+            rows.ncols = r.ncols;
+            rows.ptr = r.ptr + first;
+            rows.col = r.col;
+            rows.val = r.val;
+            parts.push_back(product(*product(rows, a), p));
+            for (size_t i = 1; i <= rows.nrows; ++i) c->ptr[first+i] = c->ptr[first] + parts.back()->ptr[i];
+        }
+        c->set_nonzeros(c->ptr[r.nrows]);
+        for (size_t k = 0; k < parts.size(); ++k) {
+            std::copy_n(parts[k]->col, parts[k]->nnz, c->col + c->ptr[k*height]);
+            std::copy_n(parts[k]->val, parts[k]->nnz, c->val + c->ptr[k*height]);
+        }
+        return c;
+    }
 };
 
 using sgs_amg = amgcl::amg<mixed, grid_aggregation, amgcl::relaxation::gauss_seidel>;

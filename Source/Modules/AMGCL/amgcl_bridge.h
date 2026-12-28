@@ -36,12 +36,13 @@ typedef struct {
 } mys_amg_info;
 
 // Full, sorted, one-based symmetric CSR. B is n rows of nmodes contiguous
-// entries, in original displacement coordinates (may be null if nmodes=0).
+// entries, in original displacement coordinates, and grid the grid number of
+// each row, from 0 (both may be null if nmodes=0).
 // Matrix and basis are borrowed only during setup; setup owns the hierarchy.
 // A successful setup must be paired with free. On failure *handle is null.
 int32_t mys_amg_setup(int32_t n, mys_amg_index nnz,
     const mys_amg_index *ap, const int32_t *ai, const double *ax,
-    int32_t nmodes, const double *basis, int32_t threads, double tol,
+    int32_t nmodes, const double *basis, const int32_t *grid, int32_t threads, double tol,
     int32_t maxiter, int32_t smoother, void **handle, mys_amg_info *info);
 
 // Matrix must be identical to setup input. The RHS is overwritten ONLY

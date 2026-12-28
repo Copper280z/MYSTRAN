@@ -256,7 +256,8 @@ Only SOLLIB is necessary; the other lines show their defaults.
   selection and automatic smoother retries.
 - `AMGRIGID`: `Y` supplies up to six scaled rigid-displacement candidates,
   constructed from grid locations and displacement coordinate systems on
-  the independent L-set. `N` uses purely algebraic aggregation and is
+  the independent L-set, and aggregates whole grids. `N` uses purely
+  algebraic aggregation and is
   useful for memory/performance comparisons. Unavailable geometry or an
   SPOINT in the L-set also selects algebraic aggregation. Candidates need
   not be exact null vectors of the constrained stiffness matrix.

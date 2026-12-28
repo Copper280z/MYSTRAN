@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <numeric>
 #include <vector>
 
 namespace {
@@ -21,10 +22,62 @@ using clock_type = std::chrono::steady_clock;
 using backend = amgcl::backend::builtin<double, int32_t, mys_amg_index>;
 using matrix = backend::matrix;
 using vector = backend::vector;
-using sgs_amg = amgcl::amg<backend, amgcl::coarsening::smoothed_aggregation,
-                           amgcl::relaxation::gauss_seidel>;
-using spai_amg = amgcl::amg<backend, amgcl::coarsening::smoothed_aggregation,
-                            amgcl::relaxation::spai0>;
+
+// Smoothed aggregation of whole grids. Grids join where the Frobenius norm of
+// their coupling passes eps_strong. The same test on single equations would put
+// a grid's components in separate aggregates, each with all the modes.
+template<class Backend>
+struct grid_aggregation : amgcl::coarsening::smoothed_aggregation<Backend> {
+    using base = amgcl::coarsening::smoothed_aggregation<Backend>;
+    struct params : base::params { std::vector<int32_t> grid; };  // of each row, from 0
+    std::vector<int32_t> grid;
+
+    grid_aggregation(const params &p = params()) : base(p), grid(p.grid) {}
+
+    template<class Matrix>
+    std::tuple<std::shared_ptr<Matrix>, std::shared_ptr<Matrix>> transfer_operators(const Matrix &a) {
+        using namespace amgcl::backend;
+        if (grid.empty()) return base::transfer_operators(a);
+        const ptrdiff_t n = a.nrows;
+        const int modes = this->prm.nullspace.cols;
+
+        Matrix squares(a), member;
+        member.set_size(n, *std::max_element(grid.begin(), grid.end()) + 1);
+        member.set_nonzeros(n);
+        std::iota(member.ptr, member.ptr + n + 1, 0);
+        std::copy(grid.begin(), grid.end(), member.col);
+        std::fill_n(member.val, n, 1);
+        for (size_t k = 0; k < a.nnz; ++k) squares.val[k] *= squares.val[k];
+        auto coupling = product(*transpose(member), *product(squares, member));
+        for (size_t k = 0; k < coupling->nnz; ++k) coupling->val[k] = std::sqrt(coupling->val[k]);
+        amgcl::coarsening::plain_aggregates aggr(*coupling, this->prm.aggr);
+        this->prm.aggr.eps_strong *= 0.5;
+
+        // An aggregate with fewer equations than modes is left to the smoother.
+        std::vector<ptrdiff_t> size(aggr.count), id(n);
+        for (int32_t g : grid) if (aggr.id[g] >= 0) ++size[aggr.id[g]];
+        ptrdiff_t count = 0;
+        for (auto &s : size) s = s < modes ? -1 : count++;
+        for (ptrdiff_t i = 0; i < n; ++i) id[i] = aggr.id[grid[i]] < 0 ? -1 : size[aggr.id[grid[i]]];
+        if (!count) throw amgcl::error::empty_level();
+        auto t = amgcl::coarsening::tentative_prolongation<Matrix>(n, count, id, this->prm.nullspace, 1);
+
+        // P = (I - w D^-1 A) T, w = (4/3) / rho(D^-1 A)
+        auto p = product(a, *t);
+        auto d = diagonal(a);
+        const double w = 4.0 / 3 / spectral_radius<true>(a, 15);
+        for (ptrdiff_t i = 0; i < n; ++i)
+            for (auto k = p->ptr[i]; k < p->ptr[i+1]; ++k) p->val[k] *= -w / (*d)[i];
+        p = sum(1.0, *t, 1.0, *p);
+
+        grid.resize(count * modes);
+        for (size_t i = 0; i < grid.size(); ++i) grid[i] = i / modes;
+        return std::make_tuple(p, transpose(*p));
+    }
+};
+
+using sgs_amg = amgcl::amg<backend, grid_aggregation, amgcl::relaxation::gauss_seidel>;
+using spai_amg = amgcl::amg<backend, grid_aggregation, amgcl::relaxation::spai0>;
 
 struct thread_scope {
     int old = omp_get_max_threads();
@@ -188,7 +241,7 @@ void prepare_basis(const context &c, int nmodes, const double *basis,
 }
 
 template<class AMG>
-std::unique_ptr<AMG> make_amg(context &c, int nmodes, const double *basis) {
+std::unique_ptr<AMG> make_amg(context &c, int nmodes, const double *basis, const int32_t *grid) {
     typename AMG::params p;
     p.allow_rebuild = false;
     p.npre = p.npost = p.ncycle = p.pre_cycles = 1;
@@ -200,7 +253,7 @@ std::unique_ptr<AMG> make_amg(context &c, int nmodes, const double *basis) {
     p.coarsening.power_iters = 15;
     prepare_basis(c, nmodes, basis, p.coarsening.nullspace);
     c.info.modes = p.coarsening.nullspace.cols;
-    if (c.info.modes) p.coarsening.aggr.eps_strong = 0;
+    if (c.info.modes) p.coarsening.grid.assign(grid, grid + c.n);
     auto result = std::unique_ptr<AMG>(new AMG(c.a, p));
     // AMGCL 1.5.1 retains the input parameters even when rebuild is disabled.
     // Release the stored fine-grid candidates; they are not needed by apply().
@@ -250,12 +303,12 @@ bool verify(const context &c, const mys_amg_index *ap, const int32_t *ai,
 
 extern "C" int32_t mys_amg_setup(int32_t n, mys_amg_index nnz,
     const mys_amg_index *ap, const int32_t *ai, const double *ax,
-    int32_t nmodes, const double *basis, int32_t threads, double tol,
+    int32_t nmodes, const double *basis, const int32_t *grid, int32_t threads, double tol,
     int32_t maxiter, int32_t smoother, void **handle, mys_amg_info *info) {
     if (!handle || !info) return MYS_AMG_INVALID;
     *handle = nullptr;
     *info = {};
-    if (n <= 0 || nmodes < 0 || nmodes > 6 || (nmodes && !basis) ||
+    if (n <= 0 || nmodes < 0 || nmodes > 6 || (nmodes && (!basis || !grid)) ||
         threads < 0 || !(tol > 0 && tol < 1) || maxiter <= 0 ||
         (smoother != MYS_AMG_SGS && smoother != MYS_AMG_SPAI0))
         return MYS_AMG_INVALID;
@@ -271,14 +324,14 @@ extern "C" int32_t mys_amg_setup(int32_t n, mys_amg_index nnz,
         thread_scope omp(c->threads);
         if (!make_matrix(*c, nnz, ap, ai, ax)) return MYS_AMG_INVALID;
         try {
-            if (smoother == MYS_AMG_SGS) c->sgs = make_amg<sgs_amg>(*c, nmodes, basis);
-            else c->spai = make_amg<spai_amg>(*c, nmodes, basis);
+            if (smoother == MYS_AMG_SGS) c->sgs = make_amg<sgs_amg>(*c, nmodes, basis, grid);
+            else c->spai = make_amg<spai_amg>(*c, nmodes, basis, grid);
         } catch (const std::bad_alloc &) {
             throw;
         } catch (...) {
             if (!nmodes) throw;
-            if (smoother == MYS_AMG_SGS) c->sgs = make_amg<sgs_amg>(*c, 0, nullptr);
-            else c->spai = make_amg<spai_amg>(*c, 0, nullptr);
+            if (smoother == MYS_AMG_SGS) c->sgs = make_amg<sgs_amg>(*c, 0, nullptr, nullptr);
+            else c->spai = make_amg<spai_amg>(*c, 0, nullptr, nullptr);
         }
         c->info.hierarchy_bytes = static_cast<int64_t>(
             (c->sgs ? c->sgs->bytes() : c->spai->bytes()) + c->scale.size()*sizeof(double));
@@ -379,7 +432,7 @@ extern "C" void mys_amg_free(void **handle) {
 }
 #else
 extern "C" int32_t mys_amg_setup(int32_t, mys_amg_index, const mys_amg_index*,
-    const int32_t*, const double*, int32_t, const double*, int32_t, double,
+    const int32_t*, const double*, int32_t, const double*, const int32_t*, int32_t, double,
     int32_t, int32_t, void **handle, mys_amg_info *info) {
     if (handle) *handle = nullptr;
     if (info) *info = {};

@@ -210,8 +210,9 @@ bool make_matrix(context &c, mys_amg_index nnz, const mys_amg_index *ap,
             auto l = next[j]++;
             if (l >= a->ptr[j+1] || ai[l] != i+1) return false;
             const double u = ax[k], v = ax[l];
-            if (std::abs(u-v) > 64 * std::numeric_limits<double>::epsilon() *
-                                std::max(std::abs(u), std::abs(v))) return false;
+            // Relative to the diagonal: MPC reduction leaves rounding in small terms.
+            if (std::abs(u-v) * c.scale[i] * c.scale[j] >
+                64 * std::numeric_limits<double>::epsilon()) return false;
             const long double scaled = (0.5L*u + 0.5L*v) *
                                        c.scale[i] * c.scale[j];
             const double value = static_cast<double>(scaled);

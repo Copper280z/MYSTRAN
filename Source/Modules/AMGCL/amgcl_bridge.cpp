@@ -195,6 +195,9 @@ std::unique_ptr<AMG> make_amg(context &c, int nmodes, const double *basis) {
     // Small coarse solve, so setup does not turn into another large direct solve.
     p.coarse_enough = 256;
     p.max_levels = 12;
+    // Smooth P with (4/3) / rho(D^-1 A). AMGCL's fixed 2/3 overshoots on structures.
+    p.coarsening.estimate_spectral_radius = true;
+    p.coarsening.power_iters = 15;
     prepare_basis(c, nmodes, basis, p.coarsening.nullspace);
     c.info.modes = p.coarsening.nullspace.cols;
     if (c.info.modes) p.coarsening.aggr.eps_strong = 0;
